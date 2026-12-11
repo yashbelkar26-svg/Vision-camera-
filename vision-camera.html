@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Vision Camera</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root { --bg:#0a0a0c; --panel:#141417; --accent:#e8ff47; --ink:#f5f5f2; }
+  * { -webkit-tap-highlight-color: transparent; }
+  body { background:var(--bg); color:var(--ink); font-family:'Inter',sans-serif; overflow:hidden; }
+  .display { font-family:'Space Grotesk',sans-serif; }
+  #video, #previewImg { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  .scanline { position:absolute; left:0; right:0; height:2px; background:linear-gradient(90deg,transparent,var(--accent),transparent); opacity:.7; animation:scan 2.2s ease-in-out infinite; }
+  @keyframes scan { 0%,100%{top:12%} 50%{top:88%} }
+  .frame-box { position:absolute; border:2px solid var(--accent); box-shadow:0 0 24px rgba(232,255,71,.35); transition:all .6s cubic-bezier(.22,1,.36,1); border-radius:6px; }
+  .frame-box::before, .frame-box::after, .corner-bl, .corner-br { content:''; position:absolute; width:18px; height:18px; border-color:var(--accent); border-style:solid; }
+  .frame-box::before { top:-2px; left:-2px; border-width:3px 0 0 3px; border-radius:6px 0 0 0; }
+  .frame-box::after { top:-2px; right:-2px; border-width:3px 3px 0 0; border-radius:0 6px 0 0; }
+  .corner-bl { bottom:-2px; left:-2px; border-width:0 0 3px 3px; border-radius:0 0 0 6px; }
+  .corner-br { bottom:-2px; right:-2px; border-width:0 3px 3px 0; border-radius:0 0 6px 0; }
+  .hint-arrow { position:absolute; font-size:34px; color:var(--accent); text-shadow:0 0 12px rgba(232,255,71,.6); animation:pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 0%,100%{transform:scale(1);opacity:.85} 50%{transform:scale(1.25);opacity:1} }
+  .glass { background:rgba(20,20,23,.72); backdrop-filter:blur(14px); border:1px solid rgba(255,255,255,.08); }
+  .shutter { width:66px; height:66px; border-radius:50%; border:3px solid var(--ink); display:flex; align-items:center; justify-content:center; transition:transform .1s; }
+  .shutter:active { transform:scale(.88); }
+  .shutter-inner { width:52px; height:52px; border-radius:50%; background:var(--ink); }
+  .look-chip { flex-shrink:0; padding:8px 14px; border-radius:999px; border:1px solid rgba(255,255,255,.15); font-size:13px; font-weight:500; transition:all .2s; white-space:nowrap; }
+  .look-chip.active { background:var(--accent); color:#111; border-color:var(--accent); }
+  .sheet { position:absolute; left:0; right:0; bottom:0; border-radius:24px 24px 0 0; transform:translateY(100%); transition:transform .38s cubic-bezier(.22,1,.36,1); z-index:40; }
+  .sheet.open { transform:translateY(0); }
+  .grain-overlay { position:absolute; inset:0; pointer-events:none; opacity:0; transition:opacity .3s; mix-blend-mode:overlay; }
+  .contact-card { aspect-ratio:3/4; border-radius:10px; overflow:hidden; position:relative; }
+  .contact-card img { width:100%; height:100%; object-fit:cover; }
+  .fav-dot { position:absolute; top:6px; right:6px; width:22px; height:22px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:12px; background:rgba(0,0,0,.5); }
+  input[type=range] { accent-color:var(--accent); }
+  .flash { position:absolute; inset:0; background:#fff; opacity:0; pointer-events:none; z-index:60; }
+  .flash.go { animation:flashAnim .45s ease-out; }
+  @keyframes flashAnim { 0%{opacity:.9} 100%{opacity:0} }
+  .hidden { display:none !important; }
+  ::-webkit-scrollbar { display:none; }
+</style>
+</head>
+<body>
+<div id="app" class="relative w-full h-full max-w-md mx-auto overflow-hidden" style="height:100dvh">
+
+  <!-- ================= CAMERA VIEW ================= -->
+  <div id="cameraView" class="absolute inset-0">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="captureCanvas" class="hidden"></canvas>
+
+    <!-- top bar -->
+    <div class="absolute top-0 left-0 right-0 z-20 flex items-center justify-between px-5 pt-4">
+      <div class="display font-bold text-lg tracking-tight">VISION <span style="color:var(--accent)">CAM</span></div>
+      <div class="flex gap-3">
+        <button id="flashToggle" class="glass w-10 h-10 rounded-full flex items-center justify-center text-lg" title="Flash">⚡︎</button>
+        <button id="switchCam" class="glass w-10 h-10 rounded-full flex items-center justify-center text-lg" title="Flip camera">⟳</button>
+      </div>
+    </div>
+
+    <!-- scan status -->
+    <div id="scanStatus" class="absolute top-16 left-0 right-0 z-20 flex justify-center">
+      <div class="glass px-4 py-2 rounded-full text-xs font-medium flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-[var(--accent)] animate-pulse"></span>
+        <span id="scanText">Point at anything. Tap ✦ to find the shot.</span>
+      </div>
+    </div>
+
+    <!-- frame overlay -->
+    <div id="frameBox" class="frame-box hidden"><span class="corner-bl"></span><span class="corner-br"></span></div>
+    <div id="hintArrow" class="hint-arrow hidden"></div>
+
+    <!-- scan FAB -->
+    <button id="scanBtn" class="absolute right-5 top-1/2 -translate-y-1/2 z-20 w-14 h-14 rounded-full flex items-center justify-center text-2xl font-bold shadow-xl"
+      style="background:var(--accent);color:#111">✦</button>
+
+    <!-- bottom controls -->
+    <div class="absolute bottom-0 left-0 right-0 z-20 pb-6 px-6">
+      <div class="flex items-center justify-between mb-4 overflow-x-auto gap-2" id="lookStrip"></div>
+      <div class="flex items-center justify-around">
+        <button id="galleryBtn" class="glass w-12 h-12 rounded-xl flex items-center justify-center text-xl">▦</button>
+        <button id="shutterBtn" class="shutter"><span class="shutter-inner"></span></button>
+        <button id="developBtn" class="glass w-12 h-12 rounded-xl flex items-center justify-center text-xl">◐</button>
+      </div>
+    </div>
+
+    <div class="flash" id="flashFx"></div>
+    <div class="grain-overlay" id="grainFx"></div>
+  </div>
+
+  <!-- ================= DEVELOP VIEW ================= -->
+  <div id="developView" class="absolute inset-0 z-30 hidden flex-col" style="background:var(--bg)">
+    <div class="flex items-center justify-between px-5 pt-4 pb-2">
+      <button id="backToCam" class="text-2xl">‹</button>
+      <div class="display font-bold">Develop</div>
+      <button id="saveShot" class="px-4 py-2 rounded-full text-sm font-semibold" style="background:var(--accent);color:#111">Save</button>
+    </div>
+    <div class="flex-1 flex items-center justify-center px-6 min-h-0">
+      <div class="relative w-full rounded-2xl overflow-hidden" style="aspect-ratio:3/4;max-height:100%">
+        <img id="devImg" class="absolute inset-0 w-full h-full object-cover">
+        <div class="grain-overlay" id="devGrain"></div>
+        <div id="leakFx" class="absolute inset-0 pointer-events-none opacity-0"></div>
+      </div>
+    </div>
+    <div class="px-5 pb-2">
+      <div class="text-xs text-neutral-400 mb-1">Film Look</div>
+      <div class="flex gap-2 overflow-x-auto pb-2" id="devLooks"></div>
+      <div class="mt-3 space-y-3">
+        <label class="flex items-center gap-3 text-sm"><span class="w-16 text-neutral-400">Grain</span><input id="grainSlider" type="range" min="0" max="100" value="30" class="flex-1"><span id="grainVal" class="w-8 text-right text-xs">30</span></label>
+        <label class="flex items-center gap-3 text-sm"><span class="w-16 text-neutral-400">Halation</span><input id="halSlider" type="range" min="0" max="100" value="25" class="flex-1"><span id="halVal" class="w-8 text-right text-xs">25</span></label>
+        <label class="flex items-center gap-3 text-sm"><span class="w-16 text-neutral-400">Light leak</span><input id="leakSlider" type="range" min="0" max="100" value="0" class="flex-1"><span id="leakVal" class="w-8 text-right text-xs">0</span></label>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= GALLERY / CONTACT SHEET ================= -->
+  <div id="galleryView" class="absolute inset-0 z-30 hidden flex-col" style="background:var(--bg)">
+    <div class="flex items-center justify-between px-5 pt-4 pb-3">
+      <button id="backToCam2" class="text-2xl">‹</button>
+      <div class="display font-bold">Contact Sheet</div>
+      <div class="text-xs text-neutral-400"><span id="favCount">0</span> ♥</div>
+    </div>
+    <div id="galleryGrid" class="flex-1 overflow-y-auto px-4 pb-8 grid grid-cols-3 gap-2 content-start"></div>
+    <div class="px-5 pb-6 text-center text-xs text-neutral-500">Keep the frames you love — tap ♥ to train your eye.</div>
+  </div>
+
+  <!-- ============ AI RESULT SHEET (after scan) ============ -->
+  <div id="aiSheet" class="sheet glass open:hidden" style="max-height:42%; overflow-y:auto">
+    <div class="flex justify-center pt-3"><div class="w-10 h-1 rounded-full bg-neutral-600"></div></div>
+    <div class="px-5 py-4">
+      <div class="display font-bold mb-1">What Framed Sees</div>
+      <p id="aiScene" class="text-sm text-neutral-300 mb-3">—</p>
+      <div id="aiTips" class="space-y-2 text-sm"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ============ STATE ============ */
+const state = {
+  looks: ['None','Portra 400','CineStill 800T','Fuji Superia','Ilford HP5','Gold 200','Ektar 100'],
+  activeLook: 0,
+  shots: JSON.parse(localStorage.getItem('vc_shots') || '[]'),
+  facing: 'environment', flash: false, stream: null,
+  devCtx: null, devIdx: -1,
+  grading: { grain:30, hal:25, leak:0 }
+};
+const $ = id => document.getElementById(id);
+
+/* ============ FILM LOOKS (CSS filter + grade) ============ */
+const LOOKS = {
+  'None':           { f:'none', leakC:'transparent' },
+  'Portra 400':     { f:'saturate(.92) contrast(.96) brightness(1.05) sepia(.12)', leakC:'rgba(255,180,120,.12)' },
+  'CineStill 800T': { f:'saturate(1.15) contrast(1.08) hue-rotate(-8deg) brightness(.98)', leakC:'rgba(90,120,255,.14)' },
+  'Fuji Superia':   { f:'saturate(1.1) contrast(1.02) hue-rotate(6deg)', leakC:'rgba(120,255,180,.10)' },
+  'Ilford HP5':     { f:'grayscale(1) contrast(1.15) brightness(1.02)', leakC:'rgba(255,255,255,.05)' },
+  'Gold 200':       { f:'sepia(.3) saturate(1.05) contrast(1.02) brightness(1.03)', leakC:'rgba(255,200,80,.14)' },
+  'Ektar 100':      { f:'saturate(1.25) contrast(1.1)', leakC:'rgba(255,90,60,.08)' }
+};
+function lookCss(){ return LOOKS[state.looks[state.activeLook]].f; }
+
+/* ============ CAMERA ============ */
+async function startCam(){
+  try{
+    state.stream?.getTracks().forEach(t=>t.stop());
+    state.stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:state.facing, width:{ideal:1920} }, audio:false });
+    $('video').srcObject = state.stream;
+  }catch(e){ $('scanText').textContent = 'Camera permission needed — reload to allow.'; }
+}
+$('switchCam').onclick = ()=>{ state.facing = state.facing==='environment'?'user':'environment'; startCam(); };
+$('flashToggle').onclick = ()=>{ state.flash=!state.flash; $('flashToggle').style.color = state.flash?'var(--accent)':''; };
+
+/* ============ SCAN (✦) — AI frame finder ============ */
+let scanning = false;
+$('scanBtn').onclick = async ()=>{
+  if(scanning) return; scanning = true;
+  $('scanText').textContent = 'Scanning for the shot…';
+  $('frameBox').classList.add('hidden'); $('hintArrow').classList.add('hidden');
+  try{
+    const blob = await grabFrameBlob(640);
+    const res = await callGemini(blob, buildScanPrompt());
+    applyScan(res);
+  }catch(e){
+    $('scanText').textContent = 'Add your Gemini API key to enable AI scanning (⚙ below).';
+  }
+  scanning = false;
+};
+
+function buildScanPrompt(){
+  return `You are a photography composition coach inside a camera app. Look at this camera viewfinder image and reply with ONLY valid JSON:
+{"bestFrame":{"x":0-100,"y":0-100,"w":0-100,"h":0-100},  // the best crop rectangle, percentages of the image
+ "move":"one short instruction where to move the camera (e.g. 'Move slightly left and down') or 'Perfect — hold steady'",
+ "scene":"one sentence describing the scene",
+ "tips":["2-3 short composition tips specific to this scene"]}
+Frame should follow rule of thirds / clean composition. Keep text concise.`;
+}
+
+function applyScan(res){
+  const f = res.bestFrame || {x:15,y:15,w:70,h:60};
+  const box = $('frameBox');
+  box.style.left = f.x+'%'; box.style.top = f.y+'%';
+  box.style.width = f.w+'%'; box.style.height = f.h+'%';
+  box.classList.remove('hidden');
+  // hint arrow based on move text
+  const m = (res.move||'').toLowerCase();
+  const arrow = $('hintArrow');
+  arrow.classList.remove('hidden');
+  if(m.includes('left')){ arrow.textContent='←'; arrow.style.cssText='left:4%;top:50%'; }
+  else if(m.includes('right')){ arrow.textContent='→'; arrow.style.cssText='right:4%;top:50%'; }
+  else if(m.includes('up')||m.includes('above')||m.includes('higher')){ arrow.textContent='↑'; arrow.style.cssText='left:50%;top:12%'; }
+  else if(m.includes('down')||m.includes('lower')||m.includes('below')){ arrow.textContent='↓'; arrow.style.cssText='left:50%;bottom:18%'; }
+  else { arrow.textContent='✓'; arrow.style.cssText='left:50%;top:50%;transform:translate(-50%,-50%)'; }
+  $('scanText').textContent = res.move || 'Frame found';
+  $('aiScene').textContent = res.scene || '';
+  $('aiTips').innerHTML = (res.tips||[]).map(t=>`<div class="flex gap-2"><span style="color:var(--accent)">◆</span><span>${t}</span></div>`).join('');
+  openSheet();
+}
+function openSheet(){ const s=$('aiSheet'); s.classList.add('open'); s.classList.remove('hidden'); }
+// start closed
+$('aiSheet').classList.remove('open');
+
+/* ============ GEMINI CALL ============ */
+function getApiKey(){ return localStorage.getItem('gemini_api_key') || ''; }
+async function callGemini(blob, prompt){
+  const key = getApiKey();
+  if(!key) throw new Error('no-key');
+  const b64 = await new Promise(r=>{ const fr=new FileReader(); fr.onload=()=>r(fr.result.split(',')[1]); fr.readAsDataURL(blob); });
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${key}`,{
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ contents:[{ parts:[ {text:prompt}, {inline_data:{mime_type:'image/jpeg', data:b64}} ] }],
+      generation_config:{ temperature:0.4, response_mime_type:'application/json' } })
+  });
+  if(!r.ok) throw new Error('api-'+r.status);
+  const j = await r.json();
+  return JSON.parse(j.candidates[0].content.parts[0].text);
+}
+
+/* ============ CAPTURE ============ */
+async function grabFrameBlob(w){
+  const v=$('video'); const c=document.createElement('canvas');
+  const ratio = v.videoHeight/v.videoWidth||4/3;
+  c.width=w; c.height=Math.round(w*ratio);
+  c.getContext('2d').drawImage(v,0,0,c.width,c.height);
+  return new Promise(r=>c.toBlob(b=>r(b),'image/jpeg',0.85));
+}
+$('shutterBtn').onclick = async ()=>{
+  $('flashFx').classList.add('go'); setTimeout(()=>$('flashFx').classList.remove('go'),500);
+  const v=$('video'); const c=$('captureCanvas'); c.classList.remove('hidden');
+  c.width=v.videoWidth; c.height=v.videoHeight;
+  const ctx=c.getContext('2d');
+  ctx.filter = lookCss();
+  ctx.drawImage(v,0,0,c.width,c.height);
+  const url = c.toDataURL('image/jpeg',0.92);
+  state.shots.unshift({ url, look:state.looks[state.activeLook], fav:false, date:Date.now() });
+  persist(); renderGallery();
+  $('scanText').textContent = 'Shot captured — tap ◐ to develop';
+};
+function persist(){ if(state.shots.length>30) state.shots = state.shots.slice(0,30); localStorage.setItem('vc_shots', JSON.stringify(state.shots)); }
+
+/* ============ DEVELOP VIEW ============ */
+$('developBtn').onclick = ()=>{
+  if(!state.shots.length){ $('scanText').textContent='Take a shot first!'; return; }
+  openDevelop(0);
+};
+function openDevelop(idx){
+  state.devIdx = idx;
+  $('devImg').src = state.shots[idx].url;
+  $('developView').classList.remove('hidden'); $('developView').classList.add('flex');
+  buildDevLooks(); applyDevelop();
+}
+$('backToCam').onclick = ()=>{ $('developView').classList.add('hidden'); $('developView').classList.remove('flex'); };
+function buildDevLooks(){
+  $('devLooks').innerHTML = state.looks.map((l,i)=>`<button class="look-chip ${i===state.activeLook?'active':''}" data-l="${i}">${l}</button>`).join('');
+  $('devLooks').querySelectorAll('button').forEach(b=>b.onclick=()=>{ state.activeLook=+b.dataset.l; buildDevLooks(); applyDevelop(); });
+}
+function applyDevelop(){
+  const img=$('devImg');
+  img.style.filter = lookCss();
+  // grain
+  const g = state.grading.grain/100;
+  $('devGrain').style.opacity = g*0.9;
+  $('devGrain').style.backgroundImage = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E")`;
+  // halation = soft glow via drop-shadow-ish brightness on overlay
+  const h = state.grading.hal/100;
+  img.style.boxShadow = h? `0 0 ${40*h}px rgba(255,80,60,${0.35*h}) inset` : 'none';
+  // light leak
+  const lk = state.grading.leak/100;
+  const leakC = LOOKS[state.looks[state.activeLook]].leakC;
+  $('leakFx').style.opacity = lk;
+  $('leakFx').style.background = `linear-gradient(135deg, ${leakC}, transparent 55%)`;
+  $('grainVal').textContent=state.grading.grain; $('halVal').textContent=state.grading.hal; $('leakVal').textContent=state.grading.leak;
+}
+$('grainSlider').oninput = e=>{ state.grading.grain=+e.target.value; applyDevelop(); };
+$('halSlider').oninput = e=>{ state.grading.hal=+e.target.value; applyDevelop(); };
+$('leakSlider').oninput = e=>{ state.grading.leak=+e.target.value; applyDevelop(); };
+$('saveShot').onclick = ()=>{
+  const s = state.shots[state.devIdx];
+  s.look = state.looks[state.activeLook]; s.grading = {...state.grading};
+  const a=document.createElement('a'); a.href=state.shots[state.devIdx].url; a.download=`vision-cam-${Date.now()}.jpg`; a.click();
+  $('scanText').textContent='Saved to device ✓';
+};
+
+/* ============ GALLERY / CONTACT SHEET ============ */
+$('galleryBtn').onclick = ()=>{ renderGallery(); $('galleryView').classList.remove('hidden'); $('galleryView').classList.add('flex'); };
+$('backToCam2').onclick = ()=>{ $('galleryView').classList.add('hidden'); $('galleryView').classList.remove('flex'); };
+function renderGallery(){
+  $('favCount').textContent = state.shots.filter(s=>s.fav).length;
+  $('galleryGrid').innerHTML = state.shots.map((s,i)=>`
+    <div class="contact-card">
+      <img src="${s.url}" style="filter:${LOOKS[s.look]?LOOKS[s.look].f:'none'}">
+      <button class="fav-dot" data-i="${i}">${s.fav?'♥':'♡'}</button>
+    </div>`).join('');
+  $('galleryGrid').querySelectorAll('.fav-dot').forEach(b=>b.onclick=e=>{
+    e.stopPropagation(); const s=state.shots[+b.dataset.i]; s.fav=!s.fav; persist(); renderGallery();
+  });
+  $('galleryGrid').querySelectorAll('.contact-card').forEach((c,i)=>c.onclick=()=>{ $('galleryView').classList.add('hidden'); openDevelop(i); });
+}
+
+/* ============ LOOK STRIP (camera) ============ */
+function buildLookStrip(){
+  $('lookStrip').innerHTML = state.looks.map((l,i)=>`<button class="look-chip ${i===state.activeLook?'active':''}" data-i="${i}">${l}</button>`).join('');
+  $('lookStrip').querySelectorAll('button').forEach(b=>b.onclick=()=>{ state.activeLook=+b.dataset.i; buildLookStrip(); $('video').style.filter=lookCss(); });
+}
+
+/* ============ API KEY SETUP ============ */
+if(!getApiKey()){
+  const k = prompt('Paste your Gemini API key (from Google AI Studio) for AI scanning — or Cancel to use camera without AI:');
+  if(k) localStorage.setItem('gemini_api_key', k.trim());
+}
+
+/* ============ INIT ============ */
+startCam(); buildLookStrip(); renderGallery();
+$('video').style.filter = lookCss();
+</script>
+</body>
+</html>
